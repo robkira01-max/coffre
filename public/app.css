@@ -100,3 +100,15 @@ details summary { cursor: pointer; padding: 8px 0; }
 .banner.pending { margin: 0; width: 100%; color: var(--danger); border-color: var(--danger); }
 .icon.wide { width: 100%; }
 .toast.update { border: none; cursor: pointer; font: inherit; }
+/* Synchro */
+.syncstatus { display: block; width: calc(100% - 32px); margin: 8px 16px 0; min-height: 0; padding: 6px 12px; font-size: .85rem;
+  text-align: left; background: transparent; border: none; color: var(--muted); }
+section .syncstatus { width: 100%; margin: 0; padding: 0; }
+.syncstatus[data-state=ok] { color: var(--ok); }
+.syncstatus[data-state=offline] { color: var(--warn); }
+.syncstatus[data-state=error] { color: var(--danger); }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+[hidden] { display: none !important; }
+details.section { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 16px; display: flex; flex-direction: column; gap: 10px; }
+details.section[open] > :not(summary) { margin-top: 10px; }
+details.section > button, details.section > .field { width: 100%; }

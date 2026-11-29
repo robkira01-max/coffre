@@ -5,6 +5,7 @@ export const FILE_FORMAT = 'coffre-vault';
 
 const entryAad = (vaultId, id) => `coffre/entry/${vaultId}/${id}`;
 const manifestAad = (vaultId) => `coffre/manifest/${vaultId}`;
+const metaAad = (vaultId) => `coffre/meta/${vaultId}`;
 
 function newId() {
   return C.b64encode(C.randomBytes(12)).replace(/\+/g, '-').replace(/\//g, '_');
@@ -28,15 +29,60 @@ async function digest(e) {
   return C.sha256b64(`${e.id}|${e.iv}|${e.ct}`);
 }
 
+// Lie le manifeste à l'en-tête exact : impossible de greffer l'en-tête d'un autre fichier sur ce contenu.
+async function headerDigest(header, wrappedKey) {
+  return C.sha256b64('coffre/header-binding/' + C.canonical({ header, wrappedKey }));
+}
+
+// Déchiffre et vérifie un fichier complet avec la clé de coffre (preuve que l'auteur détient cette clé).
+async function decryptFile(file, key) {
+  const vaultId = file.header.vaultId;
+  let manifest;
+  try {
+    manifest = await C.openJson(key, file.manifest, manifestAad(vaultId));
+  } catch {
+    throw new Error('Manifeste altéré : fichier corrompu, modifié ou d\'un autre coffre');
+  }
+  if (manifest.headerDigest && manifest.headerDigest !== await headerDigest(file.header, file.wrappedKey)) {
+    throw new Error('Intégrité : en-tête remplacé (fichier modifié)');
+  }
+  // Intégrité globale : chaque entrée attendue est présente, aucune n'est ajoutée ni remplacée.
+  const ids = new Set(file.entries.map((e) => e.id));
+  if (ids.size !== file.entries.length || ids.size !== Object.keys(manifest.digests).length) {
+    throw new Error('Intégrité : nombre d\'entrées incohérent (fichier modifié)');
+  }
+  const entries = new Map();
+  for (const e of file.entries) {
+    if (manifest.digests[e.id] !== await digest(e)) throw new Error('Intégrité : entrée modifiée ou remplacée');
+    const data = await C.openJson(key, e, entryAad(vaultId, e.id));
+    if (data.id !== e.id) throw new Error('Intégrité : identifiant incohérent');
+    entries.set(e.id, data);
+  }
+  let meta = { updatedAt: 0 };
+  if (manifest.metaDigest || file.meta) {
+    if (!file.meta || !manifest.metaDigest || manifest.metaDigest !== await C.sha256b64(`meta|${file.meta.iv}|${file.meta.ct}`)) {
+      throw new Error('Intégrité : réglages modifiés ou supprimés');
+    }
+    meta = await C.openJson(key, file.meta, metaAad(vaultId));
+  }
+  return { entries, meta, seq: manifest.seq };
+}
+
+async function stateHashOf(entries, header, meta) {
+  const ids = [...entries.values()].map((e) => [e.id, e.updatedAt, e.deleted ? 1 : 0]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  return C.sha256b64(C.canonical({ ids, k: [header.keyUpdatedAt, header.salt], m: meta.updatedAt || 0 }));
+}
+
 export class Vault {
   #key; #keyRaw; #sk;
-  constructor({ header, wrappedKey, key, keyRaw, sk, entries, seq }) {
+  constructor({ header, wrappedKey, key, keyRaw, sk, entries, meta, seq }) {
     this.header = header;
     this.wrappedKey = wrappedKey;
     this.#key = key;
     this.#keyRaw = keyRaw;
     this.#sk = sk;
     this.entries = entries; // Map id -> entrée déchiffrée (tombstones incluses)
+    this.meta = meta || { updatedAt: 0 }; // réglages chiffrés et synchronisés (ex. configuration de synchro)
     this.seq = seq;
   }
 
@@ -55,45 +101,23 @@ export class Vault {
     return { vault, secretKey };
   }
 
-  static async #openFile(file, password, sk) {
+  static async unlock(file, password, secretKey) {
     validateFile(file);
+    const sk = typeof secretKey === 'string' ? C.parseSecretKey(secretKey) : secretKey;
     const kek = await C.deriveKek(password, sk, file.header);
     const { key, raw } = await C.unwrapVaultKey(kek, file.wrappedKey, file.header);
-    const vaultId = file.header.vaultId;
-    let manifest;
-    try {
-      manifest = await C.openJson(key, file.manifest, manifestAad(vaultId));
-    } catch {
-      throw new Error('Manifeste altéré : fichier corrompu ou modifié');
-    }
-    // Intégrité globale : chaque entrée attendue est présente, aucune n'est ajoutée ni remplacée.
-    const ids = new Set(file.entries.map((e) => e.id));
-    if (ids.size !== file.entries.length || ids.size !== Object.keys(manifest.digests).length) {
-      throw new Error('Intégrité : nombre d\'entrées incohérent (fichier modifié)');
-    }
-    const entries = new Map();
-    for (const e of file.entries) {
-      if (manifest.digests[e.id] !== await digest(e)) throw new Error('Intégrité : entrée modifiée ou remplacée');
-      const data = await C.openJson(key, e, entryAad(vaultId, e.id));
-      if (data.id !== e.id) throw new Error('Intégrité : identifiant incohérent');
-      entries.set(e.id, data);
-    }
-    return { key, raw, entries, seq: manifest.seq };
-  }
-
-  static async unlock(file, password, secretKey) {
-    const sk = typeof secretKey === 'string' ? C.parseSecretKey(secretKey) : secretKey;
-    const { key, raw, entries, seq } = await Vault.#openFile(file, password, sk);
-    return new Vault({ header: file.header, wrappedKey: file.wrappedKey, key, keyRaw: raw, sk, entries, seq });
+    const { entries, meta, seq } = await decryptFile(file, key);
+    return new Vault({ header: file.header, wrappedKey: file.wrappedKey, key, keyRaw: raw, sk, entries, meta, seq });
   }
 
   // Ré-authentification : vérifie le mot de passe en refaisant la dérivation complète.
-  async verifyPassword(password) {
+  async verifyPassword(password, header = this.header, wrappedKey = this.wrappedKey) {
     try {
-      const kek = await C.deriveKek(password, this.#sk, this.header);
-      const { raw } = await C.unwrapVaultKey(kek, this.wrappedKey, this.header);
+      const kek = await C.deriveKek(password, this.#sk, header);
+      const { raw } = await C.unwrapVaultKey(kek, wrappedKey, header);
+      const same = raw.length === this.#keyRaw.length && raw.every((b, i) => b === this.#keyRaw[i]);
       C.wipe(raw);
-      return true;
+      return same;
     } catch {
       return false;
     }
@@ -150,6 +174,22 @@ export class Vault {
       createdAt: prev.createdAt, updatedAt: Math.max(Date.now(), prev.updatedAt + 1), deleted: true });
   }
 
+  // ---------- réglages chiffrés synchronisés ----------
+  getMeta(key) {
+    return structuredClone(this.meta[key] ?? null);
+  }
+
+  setMeta(key, value) {
+    const meta = structuredClone(this.meta);
+    if (value == null) delete meta[key]; else meta[key] = structuredClone(value);
+    meta.updatedAt = Math.max(Date.now(), (this.meta.updatedAt || 0) + 1);
+    this.meta = meta;
+  }
+
+  async stateHash() {
+    return stateHashOf(this.entries, this.header, this.meta);
+  }
+
   async serialize() {
     const vaultId = this.vaultId;
     const entries = [];
@@ -160,9 +200,14 @@ export class Vault {
       digests[e.id] = await digest(rec);
       entries.push(rec);
     }
+    const meta = await C.sealJson(this.#key, this.meta, metaAad(vaultId));
     this.seq += 1;
-    const manifest = await C.sealJson(this.#key, { seq: this.seq, savedAt: Date.now(), digests }, manifestAad(vaultId));
-    return { format: FILE_FORMAT, header: this.header, wrappedKey: this.wrappedKey, manifest, entries };
+    const manifest = await C.sealJson(this.#key, {
+      seq: this.seq, savedAt: Date.now(), digests,
+      headerDigest: await headerDigest(this.header, this.wrappedKey),
+      metaDigest: await C.sha256b64(`meta|${meta.iv}|${meta.ct}`),
+    }, manifestAad(vaultId));
+    return { format: FILE_FORMAT, header: this.header, wrappedKey: this.wrappedKey, manifest, meta, entries };
   }
 
   async changePassword(oldPassword, newPassword) {
@@ -193,11 +238,29 @@ export class Vault {
     this.header = header;
   }
 
-  // Fusion avec un fichier venant d'un autre appareil (même coffre). Dernière modification gagnante par entrée.
+  // Fusion manuelle (fichier importé) : le mot de passe prouve que l'en-tête du fichier est légitime.
   async merge(file, password) {
     validateFile(file);
     if (file.header.vaultId !== this.vaultId) throw new Error('Ce fichier appartient à un autre coffre');
-    const other = await Vault.#openFile(file, password, this.#sk);
+    C.checkKdf(file.header.kdf);
+    if (!(await this.verifyPassword(password, file.header, file.wrappedKey))) throw new Error('Mot de passe ou Secret Key incorrect');
+    return this.#apply(file);
+  }
+
+  // Fusion automatique (synchro) : pas de mot de passe. Le contenu n'est accepté que s'il est chiffré et
+  // authentifié avec NOTRE clé de coffre (manifeste AEAD + empreintes) : un tiers qui contrôle le stockage
+  // ne peut ni lire, ni modifier, ni injecter quoi que ce soit — au pire retenir ou servir une ancienne version,
+  // que la fusion par date ignore.
+  async mergeTrusted(file) {
+    validateFile(file);
+    if (file.header.vaultId !== this.vaultId) throw new Error('Le stockage contient un autre coffre');
+    C.checkKdf(file.header.kdf);
+    return this.#apply(file);
+  }
+
+  async #apply(file) {
+    const other = await decryptFile(file, this.#key);
+    const remoteHash = await stateHashOf(other.entries, file.header, other.meta);
     let added = 0, updated = 0, deleted = 0;
     for (const [id, theirs] of other.entries) {
       const mine = this.entries.get(id);
@@ -207,6 +270,8 @@ export class Vault {
         theirs.deleted && !mine.deleted ? deleted++ : updated++;
       }
     }
+    let metaAdopted = false;
+    if ((other.meta.updatedAt || 0) > (this.meta.updatedAt || 0)) { this.meta = other.meta; metaAdopted = true; }
     // Mot de passe maître changé (ou KDF renforcée) sur l'autre appareil : on adopte l'en-tête le plus récent,
     // sauf s'il utilise une KDF plus faible que la nôtre (anti-downgrade).
     let headerAdopted = false, headerRejected = false;
@@ -220,8 +285,8 @@ export class Vault {
       }
     }
     this.seq = Math.max(this.seq, other.seq);
-    C.wipe(other.raw);
-    return { added, updated, deleted, headerAdopted, headerRejected };
+    const changed = added + updated + deleted > 0 || metaAdopted || headerAdopted;
+    return { added, updated, deleted, headerAdopted, headerRejected, metaAdopted, changed, remoteHash };
   }
 
   lock() {
@@ -229,5 +294,6 @@ export class Vault {
     C.wipe(this.#sk);
     this.#key = null; this.#keyRaw = null; this.#sk = null;
     this.entries.clear();
+    this.meta = { updatedAt: 0 };
   }
 }

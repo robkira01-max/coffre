@@ -83,7 +83,8 @@ test('fusion multi-appareils : ajouts, modifications, suppressions', async () =>
   phone.remove(b.id);
   phone.upsert({ title: 'C', password: '3' });
   const stats = await laptop.merge(await phone.serialize(), PW);
-  assert.deepEqual(stats, { added: 1, updated: 1, deleted: 1, headerAdopted: false, headerRejected: false });
+  assert.deepEqual({ ...stats, remoteHash: undefined, changed: undefined, metaAdopted: undefined },
+    { added: 1, updated: 1, deleted: 1, headerAdopted: false, headerRejected: false, remoteHash: undefined, changed: undefined, metaAdopted: undefined });
   assert.deepEqual(laptop.list().map((e) => e.title), ['A', 'C']);
   assert.equal(laptop.get(a.id).password, 'modifié-tel');
 });

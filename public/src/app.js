@@ -4,6 +4,7 @@ import { Vault, FILE_FORMAT } from './vault.js';
 import { generatePassword, entropyBits, totpCode, parseTotp, pwnedCount } from './tools.js';
 import * as store from './store.js';
 import { audit } from './assistant.js';
+import { GitHubStore, Syncer, validateConfig } from './sync.js';
 
 const app = document.getElementById('app');
 let vault = null;
@@ -12,6 +13,10 @@ let timers = [];
 let idleTimer = null;
 let hiddenAt = 0;
 const pwnedResults = new Map(); // résultats HIBP de la session uniquement (effacés au verrouillage)
+let currentScreen = '';
+// Synchro automatique
+let syncer = null, syncTimer = null, syncDebounce = null;
+let syncState = { status: 'off', at: 0, msg: '' };
 
 // ---------- DOM ----------
 function h(tag, attrs = {}, ...children) {
@@ -35,6 +40,7 @@ function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
 function screen(...nodes) {
   clearTimers();
+  currentScreen = '';
   app.replaceChildren(...nodes);
   const f = app.querySelector('[autofocus]');
   if (f) f.focus();
@@ -115,7 +121,84 @@ document.addEventListener('visibilitychange', () => {
 async function persist() {
   const file = await vault.serialize();
   await store.set('vault', file);
-  await store.set('dirty', true);
+  if (syncer) scheduleSync();
+  else await store.set('dirty', true);
+}
+
+// ---------- synchro automatique (GitHub privé) ----------
+function startSync() {
+  stopSync();
+  const cfg = vault?.getMeta('sync');
+  if (!cfg) { setSyncState('off'); return; }
+  try {
+    syncer = new Syncer(vault, new GitHubStore(cfg), {
+      save: async (file) => store.set('vault', file || await vault.serialize()),
+      onRemoteChange: remoteChanged,
+    });
+  } catch (e) { setSyncState('error', e.message); return; }
+  syncNow();
+  syncTimer = setInterval(() => { if (!document.hidden) syncNow(); }, 30_000);
+}
+
+function stopSync() {
+  clearInterval(syncTimer); clearTimeout(syncDebounce);
+  syncer = null;
+}
+
+async function syncNow() {
+  if (!syncer || !vault) return;
+  setSyncState('syncing');
+  try {
+    await syncer.sync();
+    await store.set('dirty', false);
+    setSyncState('ok');
+  } catch (e) {
+    setSyncState(e.kind === 'offline' ? 'offline' : 'error', e.message);
+  }
+}
+
+function scheduleSync() {
+  clearTimeout(syncDebounce);
+  syncDebounce = setTimeout(syncNow, 1500);
+}
+
+function remoteChanged(r) {
+  if (r.metaAdopted) {
+    const cfg = vault.getMeta('sync');
+    // Synchro désactivée ou reconfigurée depuis un autre appareil.
+    if (!cfg) { stopSync(); setSyncState('off'); toast('Synchro désactivée depuis un autre appareil'); }
+    else if (syncer && JSON.stringify(cfg) !== JSON.stringify(syncer.store.cfg)) setTimeout(startSync, 0);
+  }
+  if (currentScreen === 'list') listScreen(document.querySelector('input[type=search]')?.value || '');
+  else if (r.added + r.updated + r.deleted) toast('Coffre mis à jour depuis un autre appareil');
+}
+
+function syncLabel() {
+  const t = syncState.at ? new Date(syncState.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '';
+  return { syncing: '⟳ Synchronisation…', ok: `✓ Synchronisé à ${t}`, offline: `○ ${syncState.msg}`, error: `⚠ Synchro : ${syncState.msg}` }[syncState.status] || '';
+}
+
+function setSyncState(status, msg = '') {
+  syncState = { status, msg, at: status === 'ok' ? Date.now() : syncState.at };
+  document.querySelectorAll('.syncstatus').forEach((el) => {
+    el.textContent = syncLabel();
+    el.dataset.state = status;
+    el.hidden = status === 'off';
+  });
+}
+
+const syncStatusEl = () => {
+  const el = h('button', { class: 'syncstatus', 'data-state': syncState.status, hidden: syncState.status === 'off',
+    onclick: () => (syncState.status === 'error' ? settingsScreen() : syncNow()) }, syncLabel());
+  return el;
+};
+
+addEventListener('online', () => syncNow());
+document.addEventListener('visibilitychange', () => { if (!document.hidden && syncer) syncNow(); });
+
+function onUnlocked() {
+  startSync();
+  listScreen();
 }
 
 function exportName() {
@@ -227,7 +310,7 @@ function createScreen() {
 
 function emergencyKitScreen(secretKey, first = false) {
   const ok = h('input', { type: 'checkbox', id: 'saved' });
-  const next = h('button', { class: 'primary', disabled: first, onclick: () => listScreen() }, first ? 'Ouvrir mon coffre' : 'Fermer');
+  const next = h('button', { class: 'primary', disabled: first, onclick: () => (first ? onUnlocked() : settingsScreen()) }, first ? 'Ouvrir mon coffre' : 'Fermer');
   ok.addEventListener('change', () => { next.disabled = !ok.checked; });
   screen(
     header('Kit d\'urgence', first ? null : iconBtn('Retour', '←', settingsScreen)),
@@ -248,11 +331,23 @@ function emergencyKitScreen(secretKey, first = false) {
 }
 
 function joinScreen() {
+  const mode = h('select', { 'aria-label': 'Source du coffre' },
+    h('option', { value: 'github' }, 'Depuis GitHub (synchro automatique)'),
+    h('option', { value: 'file' }, 'Depuis un fichier exporté'));
   const fileIn = h('input', { type: 'file', accept: '.coffre,application/octet-stream,application/json' });
+  const repo = h('input', { type: 'text', placeholder: 'utilisateur/coffre-data', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const token = pwInput({ placeholder: 'github_pat_…' });
   const sk = h('input', { type: 'text', placeholder: 'C1-XXXXX-XXXXX-…', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
   const pw = pwInput();
   const err = h('p', { class: 'error', role: 'alert' });
   const btn = h('button', { class: 'primary', type: 'submit' }, 'Déverrouiller et enregistrer');
+  const ghFields = h('div', { class: 'stack' },
+    h('p', { class: 'muted' }, 'Le dépôt et le jeton configurés sur votre autre appareil (Réglages → Synchronisation automatique).'),
+    field('Dépôt GitHub privé', repo), field('Jeton GitHub', token.input, token.eye));
+  const fileFields = h('div', { class: 'stack', hidden: true },
+    h('p', { class: 'muted' }, 'Exportez le coffre depuis votre autre appareil (Réglages → Exporter), puis importez le fichier ici.'),
+    field('Fichier .coffre', fileIn));
+  mode.addEventListener('change', () => { ghFields.hidden = mode.value !== 'github'; fileFields.hidden = mode.value !== 'file'; });
   screen(
     header('Ajouter cet appareil', iconBtn('Retour', '←', welcomeScreen)),
     h('main', {}, h('form', { onsubmit: async (e) => {
@@ -260,17 +355,25 @@ function joinScreen() {
       const done = busy(btn, 'Vérification…');
       await nextPaint();
       try {
-        const file = await readFile(fileIn);
+        let file, cfg = null;
+        if (mode.value === 'github') {
+          cfg = validateConfig({ repo: repo.value.trim(), token: token.input.value.trim() });
+          const remote = await new GitHubStore(cfg).get();
+          if (remote.missing) throw new Error('Aucun coffre dans ce dépôt : activez d\'abord la synchro sur l\'autre appareil');
+          file = remote.file;
+        } else {
+          file = await readFile(fileIn);
+        }
         const skBytes = C.parseSecretKey(sk.value);
         vault = await Vault.unlock(file, pw.input.value, skBytes);
-        await store.set('vault', file);
+        if (cfg && JSON.stringify(vault.getMeta('sync')) !== JSON.stringify(cfg)) vault.setMeta('sync', cfg);
+        await store.set('vault', await vault.serialize());
         await store.set('sk', C.formatSecretKey(C.parseSecretKey(sk.value)));
         await store.requestPersistence();
-        listScreen();
+        onUnlocked();
       } catch (ex) { err.textContent = ex.message; done(); }
     } },
-      h('p', {}, 'Exportez le coffre depuis votre autre appareil (Réglages → Exporter), puis importez le fichier ici.'),
-      field('Fichier .coffre', fileIn),
+      field('Source', mode), ghFields, fileFields,
       field('Secret Key', sk),
       field('Mot de passe maître', pw.input, pw.eye),
       err, btn)),
@@ -295,7 +398,7 @@ async function unlockScreen(file) {
         try {
           vault = await Vault.unlock(file, pw.input.value, storedSk || sk.value);
           pw.input.value = '';
-          listScreen();
+          onUnlocked();
         } catch (ex) {
           attempts++;
           // Délai croissant contre les essais répétés sur un appareil volé.
@@ -338,13 +441,15 @@ async function listScreen(query = '') {
     h('span', { 'aria-hidden': 'true' }, '›')) : null;
   screen(
     header('Coffre', iconBtn('Verrouiller', '🔒', lockNow), iconBtn('Réglages', '⚙', settingsScreen)),
+    syncStatusEl(),
     vault.needsKdfUpgrade ? h('button', { class: 'banner pending-kdf', onclick: upgradeKdfFlow }, 'Renforcez le chiffrement de votre coffre : passer à Argon2id') : null,
-    dirty ? h('button', { class: 'banner', onclick: settingsScreen }, 'Modifications non exportées : pensez à synchroniser vos autres appareils') : null,
+    dirty && !syncer ? h('button', { class: 'banner', onclick: settingsScreen }, 'Modifications non exportées : activez la synchro automatique ou exportez') : null,
     h('main', {}, health, search, ul),
     h('nav', { class: 'fabs' },
       iconBtn('Générateur', '🎲', () => generatorScreen()),
       iconBtn('Ajouter', '+', () => editScreen(null), 'fab')),
   );
+  currentScreen = 'list';
   if (!matchMedia('(pointer: coarse)').matches) search.focus();
 }
 
@@ -536,7 +641,8 @@ async function settingsScreen() {
     h('main', {},
       h('section', {}, h('h2', {}, 'Santé du coffre'),
         h('button', { onclick: assistantScreen }, 'Ouvrir l\'assistant sécurité')),
-      h('section', {}, h('h2', {}, 'Synchronisation entre appareils'),
+      syncSection(),
+      h('details', { class: 'section' }, h('summary', {}, 'Synchro manuelle par fichier (sauvegarde)'),
         h('ol', { class: 'help' },
           h('li', {}, 'Sur l\'appareil modifié : Exporter. Envoyez le fichier par le moyen de votre choix (Drive, Syncthing, câble, mail à vous-même). Il est chiffré.'),
           h('li', {}, 'Sur l\'autre appareil : Importer et fusionner. Pour chaque entrée, la modification la plus récente gagne.')),
@@ -605,6 +711,54 @@ function changePasswordScreen() {
       field('Confirmation', b.input, b.eye),
       err, btn)),
   );
+}
+
+// ---------- réglages de synchro ----------
+function syncSection() {
+  const cfg = vault.getMeta('sync');
+  if (cfg) {
+    return h('section', {}, h('h2', {}, 'Synchronisation automatique'),
+      h('p', {}, 'Dépôt privé ', h('strong', { translate: 'no' }, cfg.repo), '. Chaque modification est envoyée chiffrée, et les autres appareils la récupèrent dans les 30 s. L\'historique du dépôt garde chaque version.'),
+      syncStatusEl(),
+      h('button', { class: 'primary', onclick: () => syncNow() }, 'Synchroniser maintenant'),
+      h('button', { class: 'danger', onclick: async () => {
+        if (!confirm('Désactiver la synchro sur TOUS vos appareils ? Le jeton sera retiré du coffre. Pensez à révoquer le jeton sur GitHub.')) return;
+        vault.setMeta('sync', null);
+        const old = syncer; // dernier envoi : propage la désactivation aux autres appareils
+        try { await old?.sync(); } catch { /* hors ligne : se propagera à la prochaine synchro manuelle */ }
+        stopSync(); setSyncState('off');
+        await persist();
+        settingsScreen();
+      } }, 'Désactiver la synchro'));
+  }
+  const repo = h('input', { type: 'text', placeholder: 'utilisateur/coffre-data', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const token = pwInput({ placeholder: 'github_pat_…' });
+  const err = h('p', { class: 'error', role: 'alert' });
+  const btn = h('button', { class: 'primary', type: 'submit' }, 'Vérifier et activer');
+  return h('section', {}, h('h2', {}, 'Synchronisation automatique'),
+    h('p', {}, 'Vos appareils se synchronisent tout seuls via un dépôt GitHub privé, qui ne reçoit que le fichier chiffré.'),
+    h('ol', { class: 'help' },
+      h('li', {}, 'Créez un dépôt ', h('strong', {}, 'privé'), ' vide (par ex. coffre-data).'),
+      h('li', {}, 'Créez un jeton à granularité fine : ',
+        h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener noreferrer' }, 'github.com/settings/personal-access-tokens'),
+        '. Repository access : Only select repositories → ce dépôt. Permissions : Contents → Read and write. Rien d\'autre.'),
+      h('li', {}, 'Collez le dépôt et le jeton ci-dessous. Le jeton est stocké chiffré dans le coffre et rejoint vos autres appareils.')),
+    h('form', { onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = '';
+      const done = busy(btn, 'Vérification…');
+      try {
+        const cfg = validateConfig({ repo: repo.value.trim(), token: token.input.value.trim() });
+        const gh = new GitHubStore(cfg);
+        await gh.checkRepo();
+        const remote = await gh.get();
+        if (remote.file && remote.file.header?.vaultId !== vault.vaultId) throw new Error('Ce dépôt contient déjà un autre coffre');
+        vault.setMeta('sync', cfg);
+        await store.set('vault', await vault.serialize());
+        startSync();
+        toast('Synchro activée');
+        settingsScreen();
+      } catch (ex) { err.textContent = ex.message; done(); }
+    } }, field('Dépôt GitHub privé', repo), field('Jeton GitHub', token.input, token.eye), err, btn));
 }
 
 // ---------- migration Argon2id ----------

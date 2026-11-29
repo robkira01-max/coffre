@@ -14,7 +14,7 @@ Chiffré sur l'appareil, aucun serveur, aucune dépendance externe.
 | Anti-downgrade | Paramètres KDF et version authentifiés (AAD de la clé de coffre), plancher refusé, en-tête plus faible jamais adopté lors d'une fusion |
 | Intégrité | Manifeste chiffré : empreinte de chaque entrée → suppression, échange, rejeu détectés |
 | Récupération | Aucun séquestre de clé (leçon ETH Zurich 2026) : Kit d'urgence papier |
-| Web | CSP stricte (aucun script inline, réseau limité à HIBP, seul WebAssembly autorisé pour Argon2id), aucun `innerHTML` |
+| Web | CSP stricte (aucun script inline, réseau limité à HIBP et api.github.com, seul WebAssembly autorisé pour Argon2id), aucun `innerHTML` |
 | Session | Verrouillage auto (inactivité + arrière-plan > 60 s), presse-papier vidé après 20 s |
 
 Seule dépendance : `public/vendor/argon2.umd.min.js` (hash-wasm 4.13.0, MIT), intégrée au dépôt avec son
@@ -34,13 +34,24 @@ d'aller sur le site, puis confirmé ou annulé. L'ancien reste dans l'historique
 
 ## Synchronisation
 
-Réglages → Exporter (fichier `.coffre` chiffré) → transfert par n'importe quel moyen →
-autre appareil : Importer et fusionner (la modification la plus récente gagne, par entrée).
+**Automatique (recommandée)** : via un dépôt GitHub **privé** (Réglages → Synchronisation automatique).
+Le dépôt ne reçoit que le fichier chiffré ; chaque synchro est un commit, l'historique sert de sauvegarde.
+Jeton à granularité fine limité à ce dépôt (Contents : lecture/écriture), stocké chiffré dans le coffre.
+
+- Envoi 1,5 s après chaque modification ; réception toutes les 30 s, au retour au premier plan et au retour du réseau.
+- Requêtes conditionnelles (ETag/304) : aucun commit ni téléchargement quand rien n'a changé.
+- Écriture conditionnelle (sha) : en cas d'écriture concurrente, relecture, fusion par entrée et nouvel essai.
+- Aucun mot de passe nécessaire : le contenu distant n'est accepté que s'il est authentifié avec la clé du coffre
+  (manifeste AEAD lié à l'en-tête, empreintes par entrée). Quelqu'un qui contrôle le dépôt ne peut ni lire,
+  ni modifier, ni injecter ; au pire bloquer ou servir une version ancienne, que la fusion par date ignore.
+- Dépôt public refusé à l'activation. Nouvel appareil : « Ajouter cet appareil » → Depuis GitHub.
+
+**Manuelle** : Exporter un fichier `.coffre` chiffré, puis « Importer et fusionner » sur l'autre appareil.
 
 ## Développement
 
 ```
-npm test                               # 26 tests (noyau crypto, Argon2id, assistant)
+npm test                               # 38 tests (noyau crypto, Argon2id, assistant, synchro)
 cd public && python3 -m http.server    # http://localhost:8000
 ```
 
