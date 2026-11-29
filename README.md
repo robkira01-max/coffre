@@ -50,9 +50,15 @@ Jeton à granularité fine limité à ce dépôt (Contents : lecture/écriture),
 
 ## Extension navigateur (remplissage automatique)
 
-Chrome, Chromium, Brave, Edge (Manifest V3) et Firefox ≥ 128. Source : `extension/` ; les modules crypto,
-coffre et synchro sont copiés depuis `public/src/` à la construction (une seule source). Le zip est publié sur
-le site à chaque déploiement : `https://robkira01-max.github.io/coffre/coffre-extension.zip`.
+Chrome, Edge, Brave (Manifest V3) et Firefox ≥ 140. Une seule source, `extension/`. À la construction,
+les modules crypto, coffre et synchro sont copiés depuis `public/src/`, et chaque navigateur reçoit son propre manifest.
+
+- **Firefox** : `.xpi` signé par Mozilla (distribution personnelle, non listée) dans les releases GitHub,
+  avec mises à jour automatiques. Lien : `releases/latest/download/coffre-firefox.xpi`.
+- **Chrome / Edge / Brave** : Chrome Web Store en visibilité non répertoriée. En attendant, le `.zip`
+  est publié sur le site et se charge en mode développeur.
+- Publication : voir [docs/publication.md](docs/publication.md). Workflow *Extension navigateur* lancé à la main ;
+  l'analyse Mozilla (`web-ext lint`) tourne à chaque push.
 
 Sécurité (leçons des attaques par clickjacking sur les extensions, DEF CON 2025) :
 
@@ -64,15 +70,16 @@ Sécurité (leçons des attaques par clickjacking sur les extensions, DEF CON 20
 - clé de coffre uniquement en `storage.session` (mémoire), verrouillage automatique et à la mise en veille.
 
 Sur téléphone, iOS et Android réservent le remplissage aux applications natives : utilisez les boutons copier.
+Politique de confidentialité : `public/confidentialite.html`.
 
 ```
-npm run build:ext    # -> dist/coffre-extension/ et dist/coffre-extension.zip
+npm run build:ext    # -> dist/chrome, dist/firefox, dist/coffre-chrome.zip, dist/coffre-firefox.zip
 ```
 
 ## Développement
 
 ```
-npm test                               # 45 tests (noyau crypto, Argon2id, assistant, synchro, extension)
+npm test                               # 46 tests (noyau crypto, Argon2id, assistant, synchro, extension)
 cd public && python3 -m http.server    # http://localhost:8000
 ```
 

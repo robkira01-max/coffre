@@ -1,4 +1,5 @@
 node_modules/
 *.coffre
 dist/
-public/coffre-extension.zip
+public/coffre-chrome.zip
+public/firefox-updates.json

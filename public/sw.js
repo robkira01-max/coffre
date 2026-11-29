@@ -1,5 +1,5 @@
 // Coffre — service worker : l'application fonctionne hors ligne. Ne met en cache que le code (jamais de données).
-const VERSION = 'coffre-v1.4.0';
+const VERSION = 'coffre-v1.4.1';
 const SHELL = ['./', 'index.html', 'app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'src/app.js', 'src/crypto.js', 'src/vault.js', 'src/tools.js', 'src/store.js', 'src/assistant.js', 'src/sync.js',
   'vendor/argon2.umd.min.js'];

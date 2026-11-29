@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Coffre : politique de confidentialité</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main class="doc">
+<h1>Coffre : politique de confidentialité</h1>
+<p><em>Application web et extension de navigateur Coffre. Dernière mise à jour : 29 novembre 2026.</em></p>
+
+<h2>En bref</h2>
+<p>Coffre ne collecte aucune donnée. Il n'existe pas de serveur Coffre, pas de compte Coffre, pas de statistiques, pas de publicité, pas de traceur.</p>
+
+<h2>Données traitées</h2>
+<ul>
+<li><strong>Vos identifiants</strong> (titres, identifiants, mots de passe, notes, codes 2FA) sont chiffrés sur votre appareil
+(AES-256-GCM, clé dérivée de votre mot de passe maître par Argon2id et de votre Secret Key). Ni le mot de passe maître ni la Secret Key ne quittent l'appareil.</li>
+<li><strong>Synchronisation (facultative)</strong> : si vous l'activez, le fichier <em>déjà chiffré</em> est enregistré dans un dépôt GitHub
+<strong>privé qui vous appartient</strong>, avec un jeton que vous créez. Le jeton est lui-même stocké chiffré dans le coffre.
+Ces échanges se font directement entre votre navigateur et GitHub (soumis à la politique de confidentialité de GitHub).</li>
+<li><strong>Vérification des fuites (facultative)</strong> : seuls les 5 premiers caractères de l'empreinte SHA-1 d'un mot de passe sont envoyés
+au service Have I Been Pwned (k-anonymat) ; le mot de passe ne peut pas en être déduit.</li>
+</ul>
+
+<h2>Extension de navigateur</h2>
+<ul>
+<li>L'extension n'agit sur une page que lorsque vous cliquez sur « Remplir » (permission <code>activeTab</code>) ; elle ne lit pas votre navigation.</li>
+<li>Elle ne s'exécute dans aucune page en permanence et ne transmet rien à des tiers autres que GitHub (synchronisation ci-dessus).</li>
+<li>La clé du coffre déverrouillé reste en mémoire de session et disparaît au verrouillage, à la mise en veille ou à la fermeture du navigateur.</li>
+</ul>
+
+<h2>Vos droits</h2>
+<p>Toutes les données sont sous votre contrôle : supprimer l'extension, effacer les données du site ou supprimer votre dépôt GitHub les efface définitivement.</p>
+
+<h2>Contact</h2>
+<p>Via les <a href="https://github.com/robkira01-max/coffre/issues">issues du dépôt GitHub</a>.</p>
+</main>
+</body>
+</html>

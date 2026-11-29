@@ -61,17 +61,50 @@ test('reprise de session : clé de session, contenu vérifié, mauvaise clé ref
   assert.equal(v2.list().length, 1, 'la copie de clé est indépendante');
 });
 
-test('paquet de l\'extension : modules identiques à l\'app, permissions minimales', async () => {
+test('paquets Chrome et Firefox : modules identiques à l\'app, permissions minimales', async () => {
   execFileSync('node', ['scripts/build-extension.mjs'], { cwd: new URL('../', import.meta.url).pathname });
-  const dist = new URL('../dist/coffre-extension/', import.meta.url);
-  for (const f of ['crypto.js', 'vault.js', 'sync.js', 'tools.js']) {
-    assert.equal(await readFile(new URL(`lib/${f}`, dist), 'utf8'), await readFile(new URL(`../public/src/${f}`, import.meta.url), 'utf8'), f);
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const target of ['chrome', 'firefox']) {
+    const dist = new URL(`../dist/${target}/`, import.meta.url);
+    for (const f of ['crypto.js', 'vault.js', 'sync.js', 'tools.js']) {
+      assert.equal(await readFile(new URL(`lib/${f}`, dist), 'utf8'), await readFile(new URL(`../public/src/${f}`, import.meta.url), 'utf8'), `${target} ${f}`);
+    }
+    await access(new URL('lib/argon2.umd.min.js', dist));
+    await access(new URL(`../dist/coffre-${target}.zip`, import.meta.url));
+    const m = JSON.parse(await readFile(new URL('manifest.json', dist), 'utf8'));
+    assert.equal(m.manifest_version, 3);
+    assert.equal(m.version, pkg.version, 'version du manifest = version du package');
+    assert.deepEqual([...m.permissions].sort(), ['activeTab', 'alarms', 'idle', 'scripting', 'storage']);
+    assert.deepEqual(m.host_permissions, ['https://api.github.com/*'], 'aucun accès à tous les sites');
+    assert.equal(m.content_scripts, undefined, 'aucun script injecté en permanence dans les pages');
+    assert.match(m.content_security_policy.extension_pages, /script-src 'self' 'wasm-unsafe-eval'/);
+    if (target === 'chrome') {
+      assert.deepEqual(m.background, { service_worker: 'background.js' });
+      assert.equal(m.browser_specific_settings, undefined);
+    } else {
+      assert.deepEqual(m.background, { scripts: ['background.js'] });
+      const g = m.browser_specific_settings.gecko;
+      assert.equal(g.id, 'coffre@robkira01-max.github.io');
+      assert.equal(g.strict_min_version, '140.0', 'data_collection_permissions exige Firefox 140');
+      assert.deepEqual(g.data_collection_permissions, { required: ['authenticationInfo'] });
+      assert.equal(g.update_url, 'https://robkira01-max.github.io/coffre/firefox-updates.json');
+    }
   }
-  await access(new URL('lib/argon2.umd.min.js', dist));
-  const m = JSON.parse(await readFile(new URL('manifest.json', dist), 'utf8'));
-  assert.equal(m.manifest_version, 3);
-  assert.deepEqual(m.permissions.sort(), ['activeTab', 'alarms', 'idle', 'scripting', 'storage']);
-  assert.deepEqual(m.host_permissions, ['https://api.github.com/*'], 'aucun accès à tous les sites');
-  assert.equal(m.content_scripts, undefined, 'aucun script injecté en permanence dans les pages');
-  assert.match(m.content_security_policy.extension_pages, /script-src 'self' 'wasm-unsafe-eval'/);
+});
+
+test('manifeste de mises à jour Firefox : seulement les releases ext-v* signées, triées', async () => {
+  const { buildUpdates } = await import('../scripts/firefox-updates.mjs');
+  const xpi = (v, digest) => ({ name: 'coffre-firefox.xpi', browser_download_url: `https://github.com/robkira01-max/coffre/releases/download/ext-v${v}/coffre-firefox.xpi`, digest });
+  const out = buildUpdates([
+    { tag_name: 'ext-v1.10.0', assets: [xpi('1.10.0', 'sha256:' + 'a'.repeat(64))] },
+    { tag_name: 'ext-v1.4.1', assets: [xpi('1.4.1')] },
+    { tag_name: 'ext-v1.5.0', draft: true, assets: [xpi('1.5.0')] },
+    { tag_name: 'v2.0.0', assets: [xpi('2.0.0')] },
+    { tag_name: 'ext-v1.6.0', assets: [] },
+    { tag_name: 'ext-v1.7.0', assets: [{ name: 'coffre-firefox.xpi', browser_download_url: 'https://evil.example/x.xpi' }] },
+  ]);
+  const u = out.addons['coffre@robkira01-max.github.io'].updates;
+  assert.deepEqual(u.map((x) => x.version), ['1.4.1', '1.10.0']);
+  assert.equal(u[1].update_hash, 'sha256:' + 'a'.repeat(64));
+  assert.equal(u[0].update_hash, undefined);
 });

@@ -26,6 +26,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -37,7 +38,11 @@ jobs:
         with:
           node-version: 24
       - name: Construire l'extension navigateur
-        run: npm run build:ext && cp dist/coffre-extension.zip public/
+        run: npm run build:ext && cp dist/coffre-chrome.zip public/
+      - name: Manifeste de mises à jour Firefox
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${{ github.repository }}/releases" --paginate | node scripts/firefox-updates.mjs > public/firefox-updates.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

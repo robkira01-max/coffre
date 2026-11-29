@@ -112,3 +112,9 @@ section .syncstatus { width: 100%; margin: 0; padding: 0; }
 details.section { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 16px; display: flex; flex-direction: column; gap: 10px; }
 details.section[open] > :not(summary) { margin-top: 10px; }
 details.section > button, details.section > .field { width: 100%; }
+
+/* Pages de documentation (confidentialité) */
+main.doc { max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; line-height: 1.6; }
+main.doc h1 { font-size: 1.6rem; }
+main.doc h2 { font-size: 1.15rem; margin-top: 2rem; }
+main.doc li { margin: .4rem 0; }

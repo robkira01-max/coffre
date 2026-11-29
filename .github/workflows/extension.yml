@@ -1,0 +1,119 @@
+name: Extension navigateur
+
+# À chaque modification : tests + analyse officielle Mozilla (addons-linter) des deux paquets.
+# Publication : uniquement à la main (Actions -> Extension navigateur -> Run workflow).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'extension/**'
+      - 'public/src/**'
+      - 'public/vendor/**'
+      - 'scripts/build-extension.mjs'
+      - 'package.json'
+      - '.github/workflows/extension.yml'
+  workflow_dispatch:
+    inputs:
+      publier:
+        description: 'Publier sur'
+        type: choice
+        options: [les-deux, firefox, chrome]
+        default: les-deux
+
+permissions:
+  contents: read
+
+env:
+  WEB_EXT: web-ext@10.8.0 # version épinglée (chaîne d'approvisionnement)
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+      - run: npm run build:ext
+      - name: Analyse Mozilla (addons-linter)
+        run: npx --yes "$WEB_EXT" lint --source-dir dist/firefox --self-hosted
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paquets-extension
+          path: |
+            dist/coffre-chrome.zip
+            dist/coffre-firefox.zip
+
+  firefox:
+    needs: verifier
+    if: github.event_name == 'workflow_dispatch' && inputs.publier != 'chrome'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # créer la release qui héberge le .xpi signé
+      actions: write # relancer le déploiement Pages (manifeste de mises à jour)
+    env:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Secrets Mozilla présents ?
+        run: |
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "::error::Ajoutez les secrets AMO_JWT_ISSUER et AMO_JWT_SECRET (voir docs/publication.md)"; exit 1
+          fi
+      - run: npm run build:ext
+      - name: Signature par Mozilla (distribution personnelle, non listée)
+        run: npx --yes "$WEB_EXT" sign --source-dir dist/firefox --artifacts-dir signed --channel unlisted --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+      - name: Release GitHub avec le .xpi signé
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mv signed/*.xpi coffre-firefox.xpi
+          SHA=$(sha256sum coffre-firefox.xpi | cut -d' ' -f1)
+          NOTES="Extension Firefox signée par Mozilla. SHA-256 : $SHA"
+          if gh release view "ext-v$VERSION" >/dev/null 2>&1; then
+            gh release upload "ext-v$VERSION" coffre-firefox.xpi --clobber
+          else
+            gh release create "ext-v$VERSION" coffre-firefox.xpi --title "Extension Coffre $VERSION" --notes "$NOTES"
+          fi
+      - name: Republier le site (firefox-updates.json)
+        run: gh workflow run pages.yml --ref main
+
+  chrome:
+    needs: verifier
+    if: github.event_name == 'workflow_dispatch' && inputs.publier != 'firefox'
+    runs-on: ubuntu-latest
+    env:
+      CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+      CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+      CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+      CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+      CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Secrets Chrome Web Store présents ?
+        run: |
+          for v in CWS_CLIENT_ID CWS_CLIENT_SECRET CWS_REFRESH_TOKEN CWS_PUBLISHER_ID CWS_EXTENSION_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Secret $v manquant (voir docs/publication.md)"; exit 1; fi
+          done
+      - run: npm run build:ext
+      - name: Envoi et publication (API Chrome Web Store v2)
+        run: |
+          set -euo pipefail
+          TOKEN=$(curl -sfS https://oauth2.googleapis.com/token \
+            --data-urlencode "client_id=$CWS_CLIENT_ID" --data-urlencode "client_secret=$CWS_CLIENT_SECRET" \
+            --data-urlencode "refresh_token=$CWS_REFRESH_TOKEN" --data-urlencode grant_type=refresh_token | jq -r .access_token)
+          echo "::add-mask::$TOKEN"
+          ITEM="publishers/$CWS_PUBLISHER_ID/items/$CWS_EXTENSION_ID"
+          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/zip" \
+            --data-binary @dist/coffre-chrome.zip "https://chromewebstore.googleapis.com/upload/v2/$ITEM:upload" | tee upload.json
+          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Length: 0" \
+            "https://chromewebstore.googleapis.com/v2/$ITEM:publish" | tee publish.json
+          echo "Envoyé : Google examine la version (de quelques heures à quelques jours)."
