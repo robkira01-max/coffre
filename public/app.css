@@ -83,3 +83,19 @@ details summary { cursor: pointer; padding: 8px 0; }
   .kit::before { content: "COFFRE — KIT D'URGENCE"; font-weight: 700; font-size: 1.4rem; }
   .sk { border-color: #000; color: #000; }
 }
+/* Assistant sécurité */
+.health { display: flex; align-items: center; gap: 12px; text-align: left; width: 100%; }
+.health .score { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; flex: none; border: 3px solid currentColor; }
+.health.good .score, .bigscore.good { color: var(--ok); }
+.health.mid .score, .bigscore.mid { color: var(--warn); }
+.health.bad .score, .bigscore.bad { color: var(--danger); }
+.bigscore { text-align: center; font-weight: 800; }
+.bigscore span { font-size: 4rem; line-height: 1; }
+.bigscore small { font-size: 1rem; color: var(--muted); margin-left: 4px; }
+.center-text { text-align: center; margin: 0; }
+.issue { border-left: 4px solid var(--line); padding: 4px 0 8px 12px; display: flex; flex-direction: column; gap: 4px; }
+.issue p { margin: 0; }
+.issue.critical { border-color: var(--danger); } .issue.high { border-color: var(--warn); }
+.issue.medium { border-color: var(--accent); } .issue.low { border-color: var(--muted); }
+.banner.pending { margin: 0; width: 100%; color: var(--danger); border-color: var(--danger); }
+.icon.wide { width: 100%; }

@@ -3,6 +3,7 @@ import * as C from './crypto.js';
 import { Vault, FILE_FORMAT } from './vault.js';
 import { generatePassword, entropyBits, totpCode, parseTotp, pwnedCount } from './tools.js';
 import * as store from './store.js';
+import { audit } from './assistant.js';
 
 const app = document.getElementById('app');
 let vault = null;
@@ -10,6 +11,7 @@ let settings = { autoLockMin: 5, clipboardSec: 20 };
 let timers = [];
 let idleTimer = null;
 let hiddenAt = 0;
+const pwnedResults = new Map(); // résultats HIBP de la session uniquement (effacés au verrouillage)
 
 // ---------- DOM ----------
 function h(tag, attrs = {}, ...children) {
@@ -321,10 +323,17 @@ async function listScreen(query = '') {
   };
   search.addEventListener('input', draw);
   draw();
+  const report = audit([...vault.entries.values()], { pwned: pwnedResults });
+  const urgent = report.counts.critical + report.counts.high;
+  const health = report.total ? h('button', { class: `health ${scoreLevel(report.score)}`, onclick: assistantScreen },
+    h('span', { class: 'score' }, String(report.score)),
+    h('span', { class: 'meta' }, h('strong', {}, 'Assistant sécurité'),
+      h('small', {}, urgent ? `${urgent} problème(s) à corriger en priorité` : report.issues.length ? `${report.issues.length} conseil(s)` : 'Aucun problème détecté')),
+    h('span', { 'aria-hidden': 'true' }, '›')) : null;
   screen(
     header('Coffre', iconBtn('Verrouiller', '🔒', lockNow), iconBtn('Réglages', '⚙', settingsScreen)),
     dirty ? h('button', { class: 'banner', onclick: settingsScreen }, 'Modifications non exportées : pensez à synchroniser vos autres appareils') : null,
-    h('main', {}, search, ul),
+    h('main', {}, health, search, ul),
     h('nav', { class: 'fabs' },
       iconBtn('Générateur', '🎲', () => generatorScreen()),
       iconBtn('Ajouter', '+', () => editScreen(null), 'fab')),
@@ -386,6 +395,7 @@ function viewScreen(id) {
     const done = busy(ev.target, 'Vérification…');
     try {
       const n = await pwnedCount(e.password);
+      pwnedResults.set(e.id, n);
       hibp.textContent = n ? `⚠ Ce mot de passe apparaît dans ${n.toLocaleString('fr-FR')} fuites : changez-le.` : '✓ Absent des fuites connues (Have I Been Pwned).';
       hibp.className = n ? 'error' : 'okmsg';
     } catch (ex) { hibp.textContent = ex.message; }
@@ -397,6 +407,8 @@ function viewScreen(id) {
   screen(
     header(e.title || '(sans titre)', iconBtn('Retour', '←', () => listScreen()), iconBtn('Modifier', '✎', () => editScreen(id))),
     h('main', {},
+      e.pendingPassword ? h('button', { class: 'banner pending', onclick: () => rotateScreen(id) },
+        'Changement de mot de passe en cours : touchez pour le terminer') : null,
       ...rows, totpBox,
       e.notes ? h('div', { class: 'line' }, h('small', {}, 'Notes'), h('pre', { class: 'notes' }, e.notes)) : null,
       reused?.length ? h('p', { class: 'error' }, `⚠ Mot de passe réutilisé sur : ${reused.map((o) => o.title).join(', ')}`) : null,
@@ -508,11 +520,6 @@ async function settingsScreen() {
   resetIdle();
   const fileIn = h('input', { type: 'file', accept: '.coffre,application/octet-stream,application/json' });
   const syncMsg = h('p', { role: 'status' });
-  const total = vault.list().length;
-  const weak = vault.list().filter((e) => e.password && e.password.length < 12).length;
-  const pwCount = new Map();
-  vault.list().forEach((e) => e.password && pwCount.set(e.password, (pwCount.get(e.password) || 0) + 1));
-  const reused = [...pwCount.values()].filter((n) => n > 1).reduce((a, n) => a + n, 0);
   const lockSel = h('select', { 'aria-label': 'Verrouillage automatique' },
     ...[1, 2, 5, 10, 15].map((m) => h('option', { value: m, selected: settings.autoLockMin === m }, `${m} min`)));
   lockSel.addEventListener('change', async () => { settings.autoLockMin = Number(lockSel.value); await store.set('settings', settings); resetIdle(); toast('Enregistré'); });
@@ -521,7 +528,7 @@ async function settingsScreen() {
     header('Réglages', iconBtn('Retour', '←', () => listScreen())),
     h('main', {},
       h('section', {}, h('h2', {}, 'Santé du coffre'),
-        h('p', {}, `${total} identifiant(s) · ${weak} mot(s) de passe court(s) · ${reused} réutilisé(s)`)),
+        h('button', { onclick: assistantScreen }, 'Ouvrir l\'assistant sécurité')),
       h('section', {}, h('h2', {}, 'Synchronisation entre appareils'),
         h('ol', { class: 'help' },
           h('li', {}, 'Sur l\'appareil modifié : Exporter. Envoyez le fichier par le moyen de votre choix (Drive, Syncthing, câble, mail à vous-même). Il est chiffré.'),
@@ -587,6 +594,122 @@ function changePasswordScreen() {
       field('Nouveau mot de passe', a.input, a.eye),
       field('Confirmation', b.input, b.eye),
       err, btn)),
+  );
+}
+
+// ---------- assistant sécurité ----------
+function scoreLevel(score) {
+  return score >= 80 ? 'good' : score >= 50 ? 'mid' : 'bad';
+}
+
+const SEV_LABEL = { critical: 'Urgent', high: 'Important', medium: 'À prévoir', low: 'Conseil' };
+const FIXABLE = new Set(['pwned', 'reused', 'weak', 'fair', 'old', 'pending']);
+
+function assistantScreen() {
+  resetIdle();
+  const report = audit([...vault.entries.values()], { pwned: pwnedResults });
+  const progress = h('p', { class: 'muted', role: 'status' });
+  const checkAll = h('button', { onclick: async () => {
+    const list = vault.list().filter((e) => e.password);
+    const done = busy(checkAll, 'Vérification…');
+    const cache = new Map();
+    try {
+      for (const [i, e] of list.entries()) {
+        progress.textContent = `Vérification ${i + 1}/${list.length}…`;
+        if (!cache.has(e.password)) cache.set(e.password, await pwnedCount(e.password));
+        pwnedResults.set(e.id, cache.get(e.password));
+      }
+      assistantScreen();
+    } catch (ex) { progress.textContent = ex.message; done(); }
+  } }, pwnedResults.size ? 'Revérifier les fuites (Have I Been Pwned)' : 'Vérifier les fuites (Have I Been Pwned)');
+
+  const groups = ['critical', 'high', 'medium', 'low'].map((sev) => {
+    const items = report.issues.filter((i) => i.severity === sev);
+    if (!items.length) return null;
+    return h('section', {}, h('h2', {}, `${SEV_LABEL[sev]} (${items.length})`),
+      ...items.map((i) => h('div', { class: `issue ${sev}` },
+        h('strong', {}, i.title), h('p', {}, i.message), h('small', { class: 'muted' }, i.advice),
+        h('div', { class: 'row' },
+          FIXABLE.has(i.type) ? h('button', { class: 'primary', onclick: () => rotateScreen(i.id) }, i.type === 'pending' ? 'Terminer' : 'Changer le mot de passe') : null,
+          i.type === 'no2fa' ? h('button', { onclick: () => editScreen(i.id) }, 'Ajouter la clé 2FA') : null,
+          h('button', { onclick: () => viewScreen(i.id) }, 'Voir')))));
+  });
+
+  screen(
+    header('Assistant sécurité', iconBtn('Retour', '←', () => listScreen())),
+    h('main', {},
+      h('div', { class: `bigscore ${scoreLevel(report.score)}` }, h('span', {}, String(report.score)), h('small', {}, '/ 100')),
+      h('p', { class: 'center-text' }, report.issues.length
+        ? `${report.counts.critical} urgent · ${report.counts.high} important · ${report.counts.medium} à prévoir · ${report.counts.low} conseil`
+        : 'Aucun problème détecté. Bravo.'),
+      h('p', { class: 'muted' }, 'Analyse faite sur cet appareil, rien n\'est envoyé. Seule la vérification des fuites contacte Have I Been Pwned, avec les 5 premiers caractères d\'une empreinte : jamais le mot de passe.',
+        pwnedResults.size ? ` Fuites vérifiées pour ${pwnedResults.size} entrée(s) pendant cette session.` : ''),
+      checkAll, progress,
+      ...groups),
+  );
+}
+
+function rotateScreen(id) {
+  resetIdle();
+  const e = vault.get(id);
+  if (!e) return assistantScreen();
+  const url = safeUrl(e.url || '');
+  const opts = { length: 24, lower: true, upper: true, digits: true, symbols: true };
+  const err = h('p', { class: 'error', role: 'alert' });
+
+  if (!e.pendingPassword) {
+    // Étape 1 : générer puis enregistrer le nouveau mot de passe AVANT d'aller sur le site.
+    const out = h('div', { class: 'sk gen', translate: 'no' }, generatePassword(opts));
+    const noSym = h('input', { type: 'checkbox' });
+    const regen = () => { opts.symbols = !noSym.checked; out.textContent = generatePassword(opts); };
+    noSym.addEventListener('change', regen);
+    const go = h('button', { class: 'primary', onclick: async () => {
+      const done = busy(go, 'Enregistrement…');
+      try {
+        vault.startRotation(id, out.textContent);
+        await persist();
+        rotateScreen(id);
+      } catch (ex) { err.textContent = ex.message; done(); }
+    } }, 'Enregistrer et continuer');
+    return screen(
+      header(`Changer : ${e.title || '(sans titre)'}`, iconBtn('Retour', '←', assistantScreen)),
+      h('main', {},
+        h('p', {}, 'Étape 1 sur 2. Voici le nouveau mot de passe. Il sera enregistré dans le coffre comme « en attente » avant que vous alliez sur le site : rien ne peut être perdu.'),
+        out,
+        h('div', { class: 'row' }, h('button', { onclick: regen }, 'Régénérer')),
+        h('label', { class: 'check' }, noSym, ' Le site refuse les symboles'),
+        err, go),
+    );
+  }
+
+  // Étape 2 : changer sur le site, puis confirmer.
+  const pending = e.pendingPassword;
+  const confirmBtn = h('button', { class: 'primary', onclick: async () => {
+    const done = busy(confirmBtn, 'Enregistrement…');
+    try {
+      vault.confirmRotation(id);
+      pwnedResults.delete(id);
+      await persist();
+      toast('Mot de passe mis à jour. L\'ancien reste dans l\'historique.');
+      assistantScreen();
+    } catch (ex) { err.textContent = ex.message; done(); }
+  } }, 'C\'est fait : le site a accepté le nouveau');
+  screen(
+    header(`Changer : ${e.title || '(sans titre)'}`, iconBtn('Retour', '←', assistantScreen)),
+    h('main', {},
+      h('p', {}, 'Étape 2 sur 2. Sur le site : Paramètres → Sécurité → Changer le mot de passe.'),
+      h('div', { class: 'line' }, h('small', {}, 'Ancien mot de passe'),
+        h('div', { class: 'row' }, h('span', { class: 'val' }, '••••••••••••'), iconBtn('Copier', '⧉', () => copy(e.password, 'Ancien mot de passe copié')))),
+      h('div', { class: 'line' }, h('small', {}, 'Nouveau mot de passe'),
+        h('div', { class: 'row' }, h('span', { class: 'val' }, '••••••••••••'), iconBtn('Copier', '⧉', () => copy(pending, 'Nouveau mot de passe copié')))),
+      url ? h('a', { class: 'icon wide', href: url, target: '_blank', rel: 'noopener noreferrer' }, `Ouvrir ${new URL(url).hostname} ↗`) : null,
+      err, confirmBtn,
+      h('button', { class: 'danger', onclick: async () => {
+        if (!confirm('Annuler ce changement ? Ne le faites que si le site n\'a PAS accepté le nouveau mot de passe.')) return;
+        vault.cancelRotation(id);
+        await persist();
+        assistantScreen();
+      } }, 'Annuler : le site n\'a pas accepté')),
   );
 }
 

@@ -20,6 +20,15 @@ Chiffré sur l'appareil, aucun serveur, aucune dépendance externe.
 Limites connues : JavaScript ne garantit pas l'effacement mémoire des chaînes ; la Secret Key est
 stockée sur chaque appareil de confiance (comme 1Password) ; Argon2id n'est pas dans WebCrypto.
 
+## Assistant sécurité
+
+Analyse 100 % locale (moteur à règles, pas de modèle d'IA : il ne peut pas être manipulé par une note piégée) :
+fuites (HIBP, à la demande), réutilisation, mots de passe courants ou prévisibles (leet, suites, années,
+nom du site), ancienneté > 1 an, 2FA disponible mais absente, http. Score sur 100, problèmes triés par gravité.
+
+Changement guidé en 2 étapes : le nouveau mot de passe est enregistré chiffré « en attente » **avant**
+d'aller sur le site, puis confirmé ou annulé. L'ancien reste dans l'historique.
+
 ## Synchronisation
 
 Réglages → Exporter (fichier `.coffre` chiffré) → transfert par n'importe quel moyen →
@@ -28,7 +37,7 @@ autre appareil : Importer et fusionner (la modification la plus récente gagne, 
 ## Développement
 
 ```
-npm test                               # 13 tests du noyau crypto
+npm test                               # 19 tests (noyau crypto + assistant)
 cd public && python3 -m http.server    # http://localhost:8000
 ```
 

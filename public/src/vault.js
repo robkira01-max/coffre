@@ -10,11 +10,11 @@ function newId() {
   return C.b64encode(C.randomBytes(12)).replace(/\+/g, '-').replace(/\//g, '_');
 }
 
-const FIELDS = ['title', 'username', 'password', 'url', 'notes', 'totp'];
+const FIELDS = ['title', 'username', 'password', 'url', 'notes', 'totp', 'pendingPassword'];
 
 export function blankEntry() {
   const now = Date.now();
-  return { id: newId(), title: '', username: '', password: '', url: '', notes: '', totp: '',
+  return { id: newId(), title: '', username: '', password: '', url: '', notes: '', totp: '', pendingPassword: '',
     history: [], createdAt: now, updatedAt: now, deleted: false };
 }
 
@@ -124,11 +124,29 @@ export class Vault {
     return structuredClone(e);
   }
 
+  // Rotation sûre : le nouveau mot de passe est enregistré (chiffré) AVANT d'aller le changer sur le site.
+  startRotation(id, newPassword) {
+    if (!this.get(id)) throw new Error('Entrée introuvable');
+    if (!newPassword) throw new Error('Nouveau mot de passe vide');
+    return this.upsert({ id, pendingPassword: newPassword });
+  }
+
+  confirmRotation(id) {
+    const e = this.get(id);
+    if (!e?.pendingPassword) throw new Error('Aucun changement en attente');
+    return this.upsert({ id, password: e.pendingPassword, pendingPassword: '' });
+  }
+
+  cancelRotation(id) {
+    if (!this.get(id)) throw new Error('Entrée introuvable');
+    return this.upsert({ id, pendingPassword: '' });
+  }
+
   remove(id) {
     const prev = this.entries.get(id);
     if (!prev) return;
     // Tombstone : garde l'id et la date pour que la suppression se propage à la fusion.
-    this.entries.set(id, { id, title: '', username: '', password: '', url: '', notes: '', totp: '', history: [],
+    this.entries.set(id, { id, title: '', username: '', password: '', url: '', notes: '', totp: '', pendingPassword: '', history: [],
       createdAt: prev.createdAt, updatedAt: Math.max(Date.now(), prev.updatedAt + 1), deleted: true });
   }
 
