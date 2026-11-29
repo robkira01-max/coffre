@@ -32,6 +32,8 @@ const manifests = {
         // Le coffre chiffré et le jeton GitHub sont envoyés à GitHub (le dépôt de l'utilisateur) : on le déclare.
         data_collection_permissions: { required: ['authenticationInfo'] },
       },
+      // Firefox pour Android ne gère cette déclaration qu'à partir de la 142.
+      gecko_android: { strict_min_version: '142.0' },
     };
     return m;
   })(),

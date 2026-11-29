@@ -87,6 +87,7 @@ test('paquets Chrome et Firefox : modules identiques à l\'app, permissions mini
       assert.equal(g.id, 'coffre@robkira01-max.github.io');
       assert.equal(g.strict_min_version, '140.0', 'data_collection_permissions exige Firefox 140');
       assert.deepEqual(g.data_collection_permissions, { required: ['authenticationInfo'] });
+      assert.equal(m.browser_specific_settings.gecko_android.strict_min_version, '142.0');
       assert.equal(g.update_url, 'https://robkira01-max.github.io/coffre/firefox-updates.json');
     }
   }
