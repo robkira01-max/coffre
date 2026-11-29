@@ -8,17 +8,20 @@ Chiffré sur l'appareil, aucun serveur, aucune dépendance externe.
 | Couche | Choix |
 |---|---|
 | Facteurs | Mot de passe maître + **Secret Key 256 bits** générée sur l'appareil (2SKD, modèle 1Password) |
-| KDF | PBKDF2-SHA256, 1 000 000 itérations (plancher 600 000 imposé), combiné par XOR avec HKDF(Secret Key), puis HKDF |
+| KDF | **Argon2id** m=64 Mio, t=3, p=4 (RFC 9106), plancher 19 Mio/t=2 et plafond 1 Gio imposés ; combiné par XOR avec HKDF(Secret Key), puis HKDF. Les anciens coffres PBKDF2 (≥ 600 000 itérations) restent lisibles et se migrent en un clic |
 | Chiffrement | AES-256-GCM (WebCrypto natif), une boîte par entrée, AAD = coffre + id d'entrée |
 | Métadonnées | Tout est chiffré : titres, URLs, identifiants, notes, TOTP |
-| Anti-downgrade | Paramètres KDF et version authentifiés (AAD de la clé de coffre), plancher refusé |
+| Anti-downgrade | Paramètres KDF et version authentifiés (AAD de la clé de coffre), plancher refusé, en-tête plus faible jamais adopté lors d'une fusion |
 | Intégrité | Manifeste chiffré : empreinte de chaque entrée → suppression, échange, rejeu détectés |
 | Récupération | Aucun séquestre de clé (leçon ETH Zurich 2026) : Kit d'urgence papier |
-| Web | CSP stricte (aucun script inline, réseau limité à HIBP), aucun `innerHTML` |
+| Web | CSP stricte (aucun script inline, réseau limité à HIBP, seul WebAssembly autorisé pour Argon2id), aucun `innerHTML` |
 | Session | Verrouillage auto (inactivité + arrière-plan > 60 s), presse-papier vidé après 20 s |
 
+Seule dépendance : `public/vendor/argon2.umd.min.js` (hash-wasm 4.13.0, MIT), intégrée au dépôt avec son
+empreinte (voir `public/vendor/VENDOR.md`), vérifiée contre argon2-cffi et la RFC 9106 par les tests.
+
 Limites connues : JavaScript ne garantit pas l'effacement mémoire des chaînes ; la Secret Key est
-stockée sur chaque appareil de confiance (comme 1Password) ; Argon2id n'est pas dans WebCrypto.
+stockée sur chaque appareil de confiance (comme 1Password).
 
 ## Assistant sécurité
 
@@ -37,7 +40,7 @@ autre appareil : Importer et fusionner (la modification la plus récente gagne, 
 ## Développement
 
 ```
-npm test                               # 19 tests (noyau crypto + assistant)
+npm test                               # 26 tests (noyau crypto, Argon2id, assistant)
 cd public && python3 -m http.server    # http://localhost:8000
 ```
 

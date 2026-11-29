@@ -42,11 +42,11 @@ export class Vault {
 
   get vaultId() { return this.header.vaultId; }
 
-  static async create(password, iterations = C.KDF_DEFAULT_ITERATIONS) {
+  static async create(password, kdf = C.DEFAULT_KDF) {
     if (typeof password !== 'string' || password.length < 12) throw new Error('Mot de passe maître trop court (12 caractères minimum)');
     const secretKey = C.generateSecretKey();
     const sk = C.parseSecretKey(secretKey);
-    const header = await C.newHeader(iterations);
+    const header = await C.newHeader(kdf);
     const kek = await C.deriveKek(password, sk, header);
     const keyRaw = C.randomBytes(32);
     const wrappedKey = await C.wrapVaultKey(kek, keyRaw, header);
@@ -168,9 +168,27 @@ export class Vault {
   async changePassword(oldPassword, newPassword) {
     if (!(await this.verifyPassword(oldPassword))) throw new Error('Mot de passe actuel incorrect');
     if (typeof newPassword !== 'string' || newPassword.length < 12) throw new Error('Nouveau mot de passe trop court (12 caractères minimum)');
-    const header = { ...this.header, salt: C.b64encode(C.randomBytes(16)), keyUpdatedAt: Date.now(),
-      kdf: { name: C.KDF_NAME, iterations: Math.max(this.header.kdf.iterations, C.KDF_DEFAULT_ITERATIONS) } };
-    const kek = await C.deriveKek(newPassword, this.#sk, header);
+    // Un coffre encore en PBKDF2 passe automatiquement à Argon2id.
+    const kdf = C.kdfRank(this.header.kdf) >= C.kdfRank(C.DEFAULT_KDF) ? this.header.kdf : C.DEFAULT_KDF;
+    await this.#rewrap(newPassword, kdf);
+  }
+
+  get needsKdfUpgrade() {
+    return C.kdfRank(this.header.kdf) < C.kdfRank(C.DEFAULT_KDF);
+  }
+
+  // Migration PBKDF2 -> Argon2id : même mot de passe, nouveau sel, nouvelle KEK. Les entrées ne bougent pas.
+  async upgradeKdf(password, kdf = C.DEFAULT_KDF) {
+    if (!(await this.verifyPassword(password))) throw new Error('Mot de passe incorrect');
+    if (C.kdfRank(kdf) < C.kdfRank(this.header.kdf)) throw new Error('Refusé : la nouvelle KDF serait plus faible');
+    await this.#rewrap(password, kdf);
+  }
+
+  async #rewrap(password, kdf) {
+    C.checkKdf(kdf);
+    const header = { ...this.header, kdf: { ...kdf }, salt: C.b64encode(C.randomBytes(16)),
+      keyUpdatedAt: Math.max(Date.now(), this.header.keyUpdatedAt + 1) };
+    const kek = await C.deriveKek(password, this.#sk, header);
     this.wrappedKey = await C.wrapVaultKey(kek, this.#keyRaw, header);
     this.header = header;
   }
@@ -189,16 +207,21 @@ export class Vault {
         theirs.deleted && !mine.deleted ? deleted++ : updated++;
       }
     }
-    // Mot de passe maître changé sur l'autre appareil : on adopte l'en-tête le plus récent.
-    let headerAdopted = false;
+    // Mot de passe maître changé (ou KDF renforcée) sur l'autre appareil : on adopte l'en-tête le plus récent,
+    // sauf s'il utilise une KDF plus faible que la nôtre (anti-downgrade).
+    let headerAdopted = false, headerRejected = false;
     if (file.header.keyUpdatedAt > this.header.keyUpdatedAt) {
-      this.header = file.header;
-      this.wrappedKey = file.wrappedKey;
-      headerAdopted = true;
+      if (C.kdfRank(file.header.kdf) >= C.kdfRank(this.header.kdf)) {
+        this.header = file.header;
+        this.wrappedKey = file.wrappedKey;
+        headerAdopted = true;
+      } else {
+        headerRejected = true;
+      }
     }
     this.seq = Math.max(this.seq, other.seq);
     C.wipe(other.raw);
-    return { added, updated, deleted, headerAdopted };
+    return { added, updated, deleted, headerAdopted, headerRejected };
   }
 
   lock() {

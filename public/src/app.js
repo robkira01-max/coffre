@@ -52,6 +52,9 @@ function busy(btn, label = 'Patientez…') {
   return () => { btn.disabled = false; btn.textContent = old; };
 }
 
+// Argon2id occupe le processeur ~1 s : on laisse d'abord le navigateur afficher « Patientez… ».
+const nextPaint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
 function header(title, left, right) {
   return h('header', { class: 'bar' }, left || h('span'), h('h1', {}, title), right || h('span'));
 }
@@ -203,6 +206,7 @@ function createScreen() {
     if (pw !== b.input.value) { err.textContent = 'Les mots de passe ne correspondent pas'; return; }
     if (strength(pw).bits < 50) { err.textContent = 'Mot de passe trop faible : utilisez une phrase de 4 à 6 mots ou plus'; return; }
     const done = busy(btn, 'Dérivation des clés…');
+    await nextPaint();
     try {
       const { vault: v, secretKey } = await Vault.create(pw);
       vault = v;
@@ -254,6 +258,7 @@ function joinScreen() {
     h('main', {}, h('form', { onsubmit: async (e) => {
       e.preventDefault(); err.textContent = '';
       const done = busy(btn, 'Vérification…');
+      await nextPaint();
       try {
         const file = await readFile(fileIn);
         const skBytes = C.parseSecretKey(sk.value);
@@ -286,6 +291,7 @@ async function unlockScreen(file) {
       h('form', { class: 'unlock', onsubmit: async (e) => {
         e.preventDefault(); err.textContent = '';
         const done = busy(btn, 'Déverrouillage…');
+        await nextPaint();
         try {
           vault = await Vault.unlock(file, pw.input.value, storedSk || sk.value);
           pw.input.value = '';
@@ -332,6 +338,7 @@ async function listScreen(query = '') {
     h('span', { 'aria-hidden': 'true' }, '›')) : null;
   screen(
     header('Coffre', iconBtn('Verrouiller', '🔒', lockNow), iconBtn('Réglages', '⚙', settingsScreen)),
+    vault.needsKdfUpgrade ? h('button', { class: 'banner pending-kdf', onclick: upgradeKdfFlow }, 'Renforcez le chiffrement de votre coffre : passer à Argon2id') : null,
     dirty ? h('button', { class: 'banner', onclick: settingsScreen }, 'Modifications non exportées : pensez à synchroniser vos autres appareils') : null,
     h('main', {}, health, search, ul),
     h('nav', { class: 'fabs' },
@@ -545,7 +552,8 @@ async function settingsScreen() {
           try {
             const r = await vault.merge(file, pw);
             await persist();
-            syncMsg.textContent = `✓ ${r.added} ajouté(s), ${r.updated} mis à jour, ${r.deleted} supprimé(s)` + (r.headerAdopted ? ' · nouveau mot de passe maître adopté' : '');
+            syncMsg.textContent = `✓ ${r.added} ajouté(s), ${r.updated} mis à jour, ${r.deleted} supprimé(s)` + (r.headerAdopted ? ' · nouveau mot de passe maître / chiffrement adopté' : '')
+              + (r.headerRejected ? ' · en-tête plus faible (ancien chiffrement) ignoré par sécurité' : '');
           } catch (ex) { syncMsg.textContent = ex.message; }
           done();
         } }, 'Importer et fusionner'),
@@ -565,7 +573,8 @@ async function settingsScreen() {
           lockNow();
         } }, 'Retirer le coffre de cet appareil')),
       h('section', {}, h('h2', {}, 'Cryptographie'),
-        h('p', { class: 'muted' }, `Format v${vault.header.v} · ${vault.header.kdf.name} ${vault.header.kdf.iterations.toLocaleString('fr-FR')} itérations + Secret Key 256 bits (2SKD) · AES-256-GCM par entrée · manifeste d'intégrité chiffré`)),
+        h('p', { class: 'muted' }, `Format v${vault.header.v} · ${C.describeKdf(vault.header.kdf)} + Secret Key 256 bits (2SKD) · AES-256-GCM par entrée · manifeste d'intégrité chiffré`),
+        vault.needsKdfUpgrade ? h('button', { class: 'primary', onclick: upgradeKdfFlow }, 'Passer à Argon2id') : null),
     ),
   );
 }
@@ -583,6 +592,7 @@ function changePasswordScreen() {
       if (a.input.value !== b.input.value) { err.textContent = 'Les mots de passe ne correspondent pas'; return; }
       if (strength(a.input.value).bits < 50) { err.textContent = 'Nouveau mot de passe trop faible'; return; }
       const done = busy(btn, 'Re-chiffrement…');
+      await nextPaint();
       try {
         await vault.changePassword(cur.input.value, a.input.value);
         await persist();
@@ -595,6 +605,30 @@ function changePasswordScreen() {
       field('Confirmation', b.input, b.eye),
       err, btn)),
   );
+}
+
+// ---------- migration Argon2id ----------
+async function upgradeKdfFlow() {
+  const pw = await askPassword('Confirmer pour passer à Argon2id');
+  if (pw == null) return;
+  const wait = toastWait('Renforcement du chiffrement…');
+  await nextPaint();
+  try {
+    await vault.upgradeKdf(pw);
+    await persist();
+    wait.remove();
+    toast('Chiffrement renforcé (Argon2id). Exportez pour mettre à jour vos autres appareils.');
+    settingsScreen();
+  } catch (ex) {
+    wait.remove();
+    toast(ex.message, 'err');
+  }
+}
+
+function toastWait(msg) {
+  const t = h('div', { class: 'toast', role: 'status' }, msg);
+  document.body.append(t);
+  return t;
 }
 
 // ---------- assistant sécurité ----------

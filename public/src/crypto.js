@@ -1,8 +1,8 @@
-// Coffre — noyau cryptographique (WebCrypto natif, aucune dépendance).
-// Fonctionne dans le navigateur et dans Node >= 20 (globalThis.crypto).
+// Coffre — noyau cryptographique (WebCrypto natif + Argon2id via hash-wasm intégré, voir vendor/VENDOR.md).
+// Fonctionne dans le navigateur et dans Node >= 20 (globalThis.crypto, globalThis.hashwasm).
 //
 // Modèle (inspiré de 1Password 2SKD + leçons ETH Zurich 2026) :
-//   pwKey  = PBKDF2-SHA256(mot de passe NFKC, sel, itérations)
+//   pwKey  = Argon2id(mot de passe NFKC, sel, m=64 Mio, t=3, p=4)   [ancien format : PBKDF2-SHA256]
 //   skKey  = HKDF-SHA256(Secret Key 256 bits, sel = vaultId)
 //   KEK    = HKDF-SHA256(pwKey XOR skKey, info = en-tête canonique)
 //   Vault Key (aléatoire 256 bits) chiffrée par la KEK (AES-256-GCM, AAD = en-tête)
@@ -14,9 +14,25 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 export const FORMAT_VERSION = 1;
-export const KDF_NAME = 'PBKDF2-SHA256';
-export const KDF_MIN_ITERATIONS = 600_000; // plancher OWASP — jamais en dessous (anti-downgrade)
-export const KDF_DEFAULT_ITERATIONS = 1_000_000;
+export const PBKDF2 = 'PBKDF2-SHA256';
+export const ARGON2ID = 'Argon2id';
+export const PBKDF2_MIN_ITERATIONS = 600_000; // plancher OWASP — jamais en dessous (anti-downgrade)
+
+// RFC 9106 §4, 2e option recommandée (mémoire limitée) : t=3, m=64 Mio, p=4.
+export const ARGON2_DEFAULT = Object.freeze({ name: ARGON2ID, memoryKiB: 65_536, iterations: 3, parallelism: 4 });
+// Plancher OWASP (19 Mio, t=2) : jamais en dessous, même pour un fichier forgé.
+export const ARGON2_MIN = Object.freeze({ name: ARGON2ID, memoryKiB: 19_456, iterations: 2, parallelism: 1 });
+export const DEFAULT_KDF = ARGON2_DEFAULT;
+
+// Rang de robustesse : on n'adopte jamais un en-tête dont la KDF est d'un rang inférieur (anti-downgrade).
+export function kdfRank(kdf) {
+  return kdf?.name === ARGON2ID ? 2 : kdf?.name === PBKDF2 ? 1 : 0;
+}
+
+export function describeKdf(kdf) {
+  if (kdf.name === ARGON2ID) return `Argon2id (${Math.round(kdf.memoryKiB / 1024)} Mio, ${kdf.iterations} passes, ${kdf.parallelism} voies)`;
+  return `PBKDF2-SHA256 (${kdf.iterations.toLocaleString('fr-FR')} itérations)`;
+}
 
 // ---------- utilitaires ----------
 export function randomBytes(n) {
@@ -98,11 +114,35 @@ export function parseSecretKey(text) {
 }
 
 // ---------- dérivation ----------
-function checkKdf(kdf) {
-  if (!kdf || kdf.name !== KDF_NAME) throw new Error('KDF non supportée');
-  if (!Number.isInteger(kdf.iterations) || kdf.iterations < KDF_MIN_ITERATIONS || kdf.iterations > 50_000_000) {
-    throw new Error('Paramètres KDF refusés (sous le plancher de sécurité)');
+const int = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
+
+export function checkKdf(kdf) {
+  if (kdf?.name === ARGON2ID) {
+    const keys = Object.keys(kdf).sort().join();
+    if (keys !== 'iterations,memoryKiB,name,parallelism') throw new Error('Paramètres KDF invalides');
+    // Bornes hautes : empêche un fichier piégé de bloquer l'appareil (mémoire/temps).
+    if (!int(kdf.memoryKiB, ARGON2_MIN.memoryKiB, 1_048_576) || !int(kdf.iterations, ARGON2_MIN.iterations, 10) || !int(kdf.parallelism, 1, 8)) {
+      throw new Error('Paramètres KDF refusés (hors des bornes de sécurité)');
+    }
+    return;
   }
+  if (kdf?.name === PBKDF2) {
+    if (Object.keys(kdf).sort().join() !== 'iterations,name') throw new Error('Paramètres KDF invalides');
+    if (!int(kdf.iterations, PBKDF2_MIN_ITERATIONS, 50_000_000)) throw new Error('Paramètres KDF refusés (sous le plancher de sécurité)');
+    return;
+  }
+  throw new Error('KDF non supportée');
+}
+
+async function passwordKey(pwBytes, salt, kdf) {
+  if (kdf.name === ARGON2ID) {
+    const hw = globalThis.hashwasm;
+    if (!hw?.argon2id) throw new Error('Argon2id indisponible (module non chargé)');
+    return hw.argon2id({ password: pwBytes, salt, iterations: kdf.iterations, parallelism: kdf.parallelism,
+      memorySize: kdf.memoryKiB, hashLength: 32, outputType: 'binary' });
+  }
+  const base = await subtle.importKey('raw', pwBytes, 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: kdf.iterations }, base, 256));
 }
 
 function headerAad(header) {
@@ -121,10 +161,12 @@ export async function deriveKek(password, secretKeyBytes, header) {
   checkKdf(header.kdf);
   const salt = b64decode(header.salt);
   const pwBytes = enc.encode(String(password).normalize('NFKC'));
-  const pwBase = await subtle.importKey('raw', pwBytes, 'PBKDF2', false, ['deriveBits']);
-  wipe(pwBytes);
-  const pwKey = new Uint8Array(await subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: header.kdf.iterations }, pwBase, 256));
+  let pwKey;
+  try {
+    pwKey = await passwordKey(pwBytes, salt, header.kdf);
+  } finally {
+    wipe(pwBytes);
+  }
   const skKey = await hkdf(secretKeyBytes, enc.encode(header.vaultId), enc.encode('coffre/v1/secret-key'));
   const mixed = new Uint8Array(32);
   for (let i = 0; i < 32; i++) mixed[i] = pwKey[i] ^ skKey[i];
@@ -167,12 +209,13 @@ export async function openJson(key, box, aad) {
 }
 
 // ---------- clé de coffre ----------
-export async function newHeader(iterations = KDF_DEFAULT_ITERATIONS) {
+export async function newHeader(kdf = DEFAULT_KDF) {
+  checkKdf(kdf);
   const now = Date.now();
   return {
     v: FORMAT_VERSION,
     vaultId: b64encode(randomBytes(16)),
-    kdf: { name: KDF_NAME, iterations },
+    kdf: { ...kdf },
     salt: b64encode(randomBytes(16)),
     createdAt: now,
     keyUpdatedAt: now,

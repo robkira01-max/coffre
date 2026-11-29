@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { analyzeStrength, audit } from '../public/src/assistant.js';
 import { Vault } from '../public/src/vault.js';
 import { generatePassword } from '../public/src/tools.js';
+import './setup.js';
 import * as C from '../public/src/crypto.js';
 
 const NOW = Date.UTC(2026, 10, 29);
@@ -58,7 +59,7 @@ test('audit : fuites HIBP de la session et coffre sain', () => {
 });
 
 test('rotation sûre : en attente, confirmation, annulation, persistance chiffrée', async () => {
-  const { vault, secretKey } = await Vault.create('phrase de test assez longue', C.KDF_MIN_ITERATIONS);
+  const { vault, secretKey } = await Vault.create('phrase de test assez longue', C.ARGON2_MIN);
   const e = vault.upsert({ title: 'Site', password: 'ancien' });
   vault.startRotation(e.id, 'nouveau-1');
   assert.equal(vault.get(e.id).password, 'ancien');

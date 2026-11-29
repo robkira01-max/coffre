@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import './setup.js';
 import * as C from '../public/src/crypto.js';
 import { Vault } from '../public/src/vault.js';
 import { generatePassword, totpCode, parseTotp, pwnedCount } from '../public/src/tools.js';
 
 const PW = 'correct horse battery staple';
-const ITER = C.KDF_MIN_ITERATIONS;
+const KDF = C.ARGON2_MIN; // paramètres minimaux autorisés : tests rapides
 
 test('Secret Key : aller-retour et tolérance de saisie', () => {
   const sk = C.generateSecretKey();
@@ -18,7 +19,7 @@ test('Secret Key : aller-retour et tolérance de saisie', () => {
 });
 
 test('création, sauvegarde, déverrouillage', async () => {
-  const { vault, secretKey } = await Vault.create(PW, ITER);
+  const { vault, secretKey } = await Vault.create(PW, KDF);
   vault.upsert({ title: 'GitHub', username: 'moi', password: 's3cret!', url: 'https://github.com' });
   const file = await vault.serialize();
   const json = JSON.stringify(file);
@@ -29,25 +30,25 @@ test('création, sauvegarde, déverrouillage', async () => {
 });
 
 test('mauvais mot de passe ou mauvaise Secret Key refusés', async () => {
-  const { vault, secretKey } = await Vault.create(PW, ITER);
+  const { vault, secretKey } = await Vault.create(PW, KDF);
   const file = await vault.serialize();
   await assert.rejects(Vault.unlock(file, PW + 'x', secretKey), /incorrect/);
   await assert.rejects(Vault.unlock(file, PW, C.generateSecretKey()), /incorrect/);
 });
 
 test('anti-downgrade : itérations abaissées ou en-tête modifié refusés', async () => {
-  const { vault, secretKey } = await Vault.create(PW, ITER);
+  const { vault, secretKey } = await Vault.create(PW, KDF);
   const file = await vault.serialize();
-  const low = structuredClone(file); low.header.kdf.iterations = 1000;
-  await assert.rejects(Vault.unlock(low, PW, secretKey), /plancher/);
-  const higher = structuredClone(file); higher.header.kdf.iterations = ITER + 1;
+  const low = structuredClone(file); low.header.kdf.iterations = 1;
+  await assert.rejects(Vault.unlock(low, PW, secretKey), /bornes/);
+  const higher = structuredClone(file); higher.header.kdf.iterations = KDF.iterations + 1;
   await assert.rejects(Vault.unlock(higher, PW, secretKey), /incorrect/);
   const algo = structuredClone(file); algo.header.kdf.name = 'MD5';
   await assert.rejects(Vault.unlock(algo, PW, secretKey), /KDF/);
 });
 
 test('intégrité : suppression, échange et rejeu d\'entrées détectés', async () => {
-  const { vault, secretKey } = await Vault.create(PW, ITER);
+  const { vault, secretKey } = await Vault.create(PW, KDF);
   vault.upsert({ title: 'A', password: '1' });
   vault.upsert({ title: 'B', password: '2' });
   const file = await vault.serialize();
@@ -63,7 +64,7 @@ test('intégrité : suppression, échange et rejeu d\'entrées détectés', asyn
 });
 
 test('historique des mots de passe et suppression (tombstone)', async () => {
-  const { vault } = await Vault.create(PW, ITER);
+  const { vault } = await Vault.create(PW, KDF);
   const e = vault.upsert({ title: 'X', password: 'v1' });
   vault.upsert({ id: e.id, password: 'v2' });
   assert.equal(vault.get(e.id).history[0].password, 'v1');
@@ -73,7 +74,7 @@ test('historique des mots de passe et suppression (tombstone)', async () => {
 });
 
 test('fusion multi-appareils : ajouts, modifications, suppressions', async () => {
-  const { vault: laptop, secretKey } = await Vault.create(PW, ITER);
+  const { vault: laptop, secretKey } = await Vault.create(PW, KDF);
   const a = laptop.upsert({ title: 'A', password: '1' });
   const b = laptop.upsert({ title: 'B', password: '2' });
   const phone = await Vault.unlock(await laptop.serialize(), PW, secretKey);
@@ -82,13 +83,13 @@ test('fusion multi-appareils : ajouts, modifications, suppressions', async () =>
   phone.remove(b.id);
   phone.upsert({ title: 'C', password: '3' });
   const stats = await laptop.merge(await phone.serialize(), PW);
-  assert.deepEqual(stats, { added: 1, updated: 1, deleted: 1, headerAdopted: false });
+  assert.deepEqual(stats, { added: 1, updated: 1, deleted: 1, headerAdopted: false, headerRejected: false });
   assert.deepEqual(laptop.list().map((e) => e.title), ['A', 'C']);
   assert.equal(laptop.get(a.id).password, 'modifié-tel');
 });
 
 test('changement de mot de passe maître et propagation', async () => {
-  const { vault: laptop, secretKey } = await Vault.create(PW, ITER);
+  const { vault: laptop, secretKey } = await Vault.create(PW, KDF);
   laptop.upsert({ title: 'A', password: '1' });
   const phone = await Vault.unlock(await laptop.serialize(), PW, secretKey);
   await assert.rejects(laptop.changePassword('faux', 'nouveau mot de passe long'), /incorrect/);
@@ -103,13 +104,13 @@ test('changement de mot de passe maître et propagation', async () => {
 });
 
 test('fusion refusée pour un autre coffre', async () => {
-  const { vault: v1 } = await Vault.create(PW, ITER);
-  const { vault: v2 } = await Vault.create(PW, ITER);
+  const { vault: v1 } = await Vault.create(PW, KDF);
+  const { vault: v2 } = await Vault.create(PW, KDF);
   await assert.rejects(v1.merge(await v2.serialize(), PW), /autre coffre/);
 });
 
 test('verrouillage efface les secrets', async () => {
-  const { vault } = await Vault.create(PW, ITER);
+  const { vault } = await Vault.create(PW, KDF);
   vault.upsert({ title: 'A' });
   vault.lock();
   assert.equal(vault.entries.size, 0);
