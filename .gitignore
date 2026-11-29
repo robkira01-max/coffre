@@ -3,3 +3,4 @@ node_modules/
 dist/
 public/coffre-chrome.zip
 public/firefox-updates.json
+store/*.local.*

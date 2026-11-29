@@ -56,7 +56,40 @@ et l'extension reste invisible dans les recherches. Edge et Brave installent aus
    <https://robkira01-max.github.io/coffre/confidentialite.html>.
    Données : cocher « Informations d'authentification », puis certifier qu'elles ne sont ni vendues
    ni utilisées à d'autres fins que la fonction de l'extension.
-5. *Distribution* → Visibilité **Non répertoriée** → *Envoyer pour examen* (de quelques heures à quelques jours).
+5. *Instructions de test* : sans elles, l'examinateur ne peut pas ouvrir de coffre et risque de refuser l'extension.
+   Un coffre de démonstration (données fictives) est prêt dans le dépôt **privé** `robkira01-max/coffre-demo`.
+   - Créez un jeton à granularité fine dédié : <https://github.com/settings/personal-access-tokens/new>
+     → nom « Examen Chrome Web Store », expiration 90 jours, *Only select repositories* → **coffre-demo**,
+     *Contents* → **Read and write**. Il ne donne accès qu'aux données fictives.
+   - Mot de passe maître et Secret Key de démo : fichier local `store/examinateurs.local.txt` (ignoré par git).
+   - Collez le texte ci-dessous dans *Instructions de test* en remplaçant les trois valeurs entre chevrons.
+   - Après l'approbation, vous pouvez révoquer ce jeton.
+6. *Distribution* → Visibilité **Non répertoriée** → *Envoyer pour examen* (de quelques heures à quelques jours).
+
+#### Texte pour « Instructions de test » (en anglais pour l'examinateur)
+
+```
+Coffre is a personal, end-to-end encrypted password manager. The extension joins an existing
+encrypted vault through the user's own private GitHub repository. A demo vault with fictitious
+data is provided for review.
+
+1. Click the Coffre toolbar icon. On "Connecter Coffre" enter:
+   - Dépôt GitHub privé:  robkira01-max/coffre-demo
+   - Jeton GitHub:        <TOKEN>
+   - Secret Key:          <SECRET KEY>
+   - Mot de passe maître: <MASTER PASSWORD>
+   then click "Connecter" (key derivation takes about one second).
+2. Open https://robkira01-max.github.io/coffre/demo-connexion.html (a fictitious login form
+   that sends nothing anywhere).
+3. Click the Coffre icon (or press Ctrl+Shift+L): the entry "Page de démonstration Coffre" is
+   listed for this site. Click "Remplir": the e-mail and password fields are filled. The 2FA code
+   is copied to the clipboard. Submitting the form only displays a local confirmation.
+4. Other features: search box, copy buttons, lock button (padlock), settings (auto-lock delay).
+
+Permissions: activeTab + scripting are used only when the user clicks "Remplir" (no content
+scripts, no host access besides api.github.com for the encrypted sync). No remote code.
+Privacy policy: https://robkira01-max.github.io/coffre/confidentialite.html
+```
 
 ### Versions suivantes (automatiques par le workflow, API Chrome Web Store v2)
 

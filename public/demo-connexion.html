@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Page de démonstration : connexion fictive (Coffre)</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main class="doc">
+<h1>Page de démonstration</h1>
+<p><strong>Formulaire fictif</strong> pour essayer le remplissage de l'extension Coffre. Rien n'est envoyé nulle part.</p>
+<form id="demo" autocomplete="on">
+  <label class="field">Adresse e-mail <input type="email" name="email" autocomplete="username"></label>
+  <label class="field">Mot de passe <input type="password" name="password" autocomplete="current-password"></label>
+  <button type="submit">Se connecter (démo)</button>
+</form>
+<p id="resultat" class="muted" role="status"></p>
+</main>
+<script src="demo-connexion.js"></script>
+</body>
+</html>
