@@ -1,7 +1,10 @@
 {
   "name": "coffre",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test tests/*.test.js" }
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build:ext": "node scripts/build-extension.mjs"
+  }
 }

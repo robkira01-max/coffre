@@ -48,10 +48,31 @@ Jeton à granularité fine limité à ce dépôt (Contents : lecture/écriture),
 
 **Manuelle** : Exporter un fichier `.coffre` chiffré, puis « Importer et fusionner » sur l'autre appareil.
 
+## Extension navigateur (remplissage automatique)
+
+Chrome, Chromium, Brave, Edge (Manifest V3) et Firefox ≥ 128. Source : `extension/` ; les modules crypto,
+coffre et synchro sont copiés depuis `public/src/` à la construction (une seule source). Le zip est publié sur
+le site à chaque déploiement : `https://robkira01-max.github.io/coffre/coffre-extension.zip`.
+
+Sécurité (leçons des attaques par clickjacking sur les extensions, DEF CON 2025) :
+
+- **aucune interface injectée dans les pages** : remplissage uniquement depuis le popup (ou Ctrl+Maj+L) ;
+- **aucun accès permanent aux sites** : pas de content script ni de `<all_urls>`, seulement `activeTab` au clic ;
+- **cadre principal uniquement** (jamais dans une iframe), origine revérifiée dans la page au moment du remplissage ;
+- correspondance stricte (même hôte ou sous-domaine avec limite « . », jamais https → http, ports respectés) ;
+- champs invisibles, minuscules ou transparents ignorés (pièges à identifiants) ;
+- clé de coffre uniquement en `storage.session` (mémoire), verrouillage automatique et à la mise en veille.
+
+Sur téléphone, iOS et Android réservent le remplissage aux applications natives : utilisez les boutons copier.
+
+```
+npm run build:ext    # -> dist/coffre-extension/ et dist/coffre-extension.zip
+```
+
 ## Développement
 
 ```
-npm test                               # 38 tests (noyau crypto, Argon2id, assistant, synchro)
+npm test                               # 45 tests (noyau crypto, Argon2id, assistant, synchro, extension)
 cd public && python3 -m http.server    # http://localhost:8000
 ```
 

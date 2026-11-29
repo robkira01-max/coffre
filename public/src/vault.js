@@ -110,6 +110,23 @@ export class Vault {
     return new Vault({ header: file.header, wrappedKey: file.wrappedKey, key, keyRaw: raw, sk, entries, meta, seq });
   }
 
+  // Reprise de session (extension) : rouvre le coffre avec la clé gardée en mémoire de session du navigateur,
+  // sans refaire Argon2id. Le contenu est vérifié comme à chaque ouverture (manifeste, empreintes, AEAD).
+  static async resume(file, keyRaw, secretKey) {
+    validateFile(file);
+    const sk = typeof secretKey === 'string' ? C.parseSecretKey(secretKey) : secretKey;
+    const raw = new Uint8Array(keyRaw);
+    if (raw.length !== 32) throw new Error('Clé de session invalide');
+    const key = await C.importVaultKey(raw);
+    const { entries, meta, seq } = await decryptFile(file, key);
+    return new Vault({ header: file.header, wrappedKey: file.wrappedKey, key, keyRaw: raw, sk, entries, meta, seq });
+  }
+
+  // Copie de la clé de coffre, uniquement pour la mémoire de session de l'extension (jamais écrite sur disque).
+  sessionKey() {
+    return new Uint8Array(this.#keyRaw);
+  }
+
   // Ré-authentification : vérifie le mot de passe en refaisant la dérivation complète.
   async verifyPassword(password, header = this.header, wrappedKey = this.wrappedKey) {
     try {

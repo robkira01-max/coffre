@@ -664,6 +664,10 @@ async function settingsScreen() {
           done();
         } }, 'Importer et fusionner'),
         syncMsg),
+      h('section', {}, h('h2', {}, 'Remplissage automatique (ordinateur)'),
+        h('p', {}, 'L\'extension Coffre remplit vos identifiants dans Chrome, Chromium, Brave, Edge ou Firefox. Elle rejoint le coffre par la synchro GitHub.'),
+        h('a', { class: 'icon wide', href: './coffre-extension.zip', download: 'coffre-extension.zip' }, 'Télécharger l\'extension (.zip)'),
+        h('p', { class: 'muted' }, 'Sur téléphone, iOS et Android réservent le remplissage aux applications installées depuis un store : utilisez les boutons copier.')),
       h('section', {}, h('h2', {}, 'Sécurité'),
         field('Verrouillage automatique', lockSel),
         h('button', { onclick: async () => {

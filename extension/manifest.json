@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Coffre",
+  "short_name": "Coffre",
+  "version": "1.4.0",
+  "description": "Remplissage automatique pour Coffre, gestionnaire de mots de passe personnel chiffré.",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": {
+    "default_title": "Coffre (Ctrl+Maj+L)",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Ctrl+Shift+L", "mac": "Command+Shift+L" },
+      "description": "Ouvrir Coffre pour remplir cette page"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "permissions": ["activeTab", "scripting", "storage", "alarms", "idle"],
+  "host_permissions": ["https://api.github.com/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; connect-src https://api.github.com; default-src 'self'"
+  },
+  "browser_specific_settings": {
+    "gecko": { "id": "coffre@coffre.local", "strict_min_version": "128.0" }
+  }
+}
