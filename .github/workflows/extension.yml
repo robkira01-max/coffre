@@ -66,6 +66,18 @@ jobs:
           if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
             echo "::error::Ajoutez les secrets AMO_JWT_ISSUER et AMO_JWT_SECRET (voir docs/publication.md)"; exit 1
           fi
+          # Diagnostic sans jamais afficher les valeurs : format attendu, longueur, espaces parasites.
+          ok=1
+          if [[ "$AMO_JWT_ISSUER" =~ ^user:[0-9]+:[0-9]+$ ]]; then echo "AMO_JWT_ISSUER : format correct (user:…:…)";
+          else ok=0; echo "::error::AMO_JWT_ISSUER : format inattendu (${#AMO_JWT_ISSUER} caractères ; attendu « user:12345:67 »)"; fi
+          if [[ "$AMO_JWT_SECRET" =~ ^[0-9a-f]{64}$ ]]; then echo "AMO_JWT_SECRET : format correct (64 caractères hexadécimaux)";
+          else
+            ok=0
+            [[ "$AMO_JWT_SECRET" =~ ^user: ]] && echo "::error::AMO_JWT_SECRET contient l'émetteur : les deux valeurs sont inversées"
+            [[ "$AMO_JWT_SECRET" =~ [[:space:]] ]] && echo "::error::AMO_JWT_SECRET contient des espaces ou retours à la ligne"
+            echo "::error::AMO_JWT_SECRET : format inattendu (${#AMO_JWT_SECRET} caractères ; attendu 64 caractères hexadécimaux)"
+          fi
+          [ "$ok" = 1 ]
       - run: npm run build:ext
       - name: Signature par Mozilla (distribution personnelle, non listée)
         run: npx --yes "$WEB_EXT" sign --source-dir dist/firefox --artifacts-dir signed --channel unlisted --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
