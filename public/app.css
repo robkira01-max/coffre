@@ -99,3 +99,4 @@ details summary { cursor: pointer; padding: 8px 0; }
 .issue.medium { border-color: var(--accent); } .issue.low { border-color: var(--muted); }
 .banner.pending { margin: 0; width: 100%; color: var(--danger); border-color: var(--danger); }
 .icon.wide { width: 100%; }
+.toast.update { border: none; cursor: pointer; font: inherit; }

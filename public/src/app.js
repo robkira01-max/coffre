@@ -755,5 +755,12 @@ if (!globalThis.crypto?.subtle) {
 }
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+  // Nouvelle version installée : on propose de recharger (ce qui verrouille le coffre) plutôt que de le faire de force.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || document.querySelector('.update')) return;
+    document.body.append(h('button', { class: 'toast update', onclick: () => location.reload() },
+      'Mise à jour de Coffre installée : touchez pour recharger'));
+  });
 }
